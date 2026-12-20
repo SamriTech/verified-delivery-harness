@@ -1,0 +1,9 @@
+# Releases (`RELEASES.md`)
+
+Only releases actually sent by `relay_worker.py` are listed below. `commit_sha` is recorded as `N/A` because this MVP runs in-process rather than deploying from per-product git repositories.
+
+| Product | Version | Sim Hours Run ID | Observed Timestamp (UTC) | `commit_sha` | Evidence |
+|---|---|---|---|---|---|
+| `halden-trail` | `1.0.0` | `01a28027-bdf0-7653-b0c5-9b6298739598` | `2026-12-16` (seq 15) | N/A (in-process MVP) | Sim Hours run event log & `mark_build_complete` stdout |
+| `larkspur-pantry` | `1.0.0` | *(pending run close — see Sim Hours Endpoints)* | `2026-12-20T03:32:45Z` (seq 13) | N/A (in-process MVP) | `relay_worker.py` stdout (`mark_build_complete` ok=True) |
+| `larkspur-pantry` | `1.1.0` | *(same run as above)* | `2026-12-20` (mid-shift change) | N/A (in-process MVP) | `relay_worker.py` stdout (`change` order received) |
