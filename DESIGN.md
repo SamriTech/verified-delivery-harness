@@ -1,19 +1,22 @@
-# Design: `samrawit-factory-v1`
+# Architecture & Design: Verified Delivery Harness
 
-## 1. Front Door (Relay Transport)
-`relay_worker.py` connects outbound to `https://simhours.10academy.org/api/mcp/relay` using `Authorization: Bearer $SIMHOURS_RELAY_KEY` and a pooled `requests.Session`. It loops `endpoint_inbox_next(wait_s=10)` -> `endpoint_inbox_ack` -> dispatch (`health`, `call`, `webhook`, `probe`) -> `endpoint_reply`.
-- `describe`: returns `contract_version: "1"`, `name: "samrawit-factory-v1"`, and active version (`1.0.0` or `1.1.0`).
-- `submit_order`: deduplicates on `order_id` via `orders_cache`; routes `new_product` to discovery/release and `change` to the live change-over handler.
-- `order_status`: reports `state: "live"` and the active version string.
-- `deliver`: deduplicates on `request_id` via `delivered_cache` and returns `{request_id, status, served_by_version, summary}`.
+## 1. Modular Harness Architecture
+The delivery harness is organized into decoupled, single-responsibility modules under `harness/`:
+- `harness/discovery.py`: Automates stakeholder interview capture (`conversations/`) and compiles a structured, versioned specification (`molds/<product>_mold_<version>.json`) with explicit rules and marked defaults.
+- `harness/gate.py`: An independent release gate examiner that runs holdout test checks and mutation/planted-bug tests before permitting release registration.
+- `harness/deployer.py`: Manages true **Blue-Green deployment** across versioned `AppInstance` objects (`1.0.0` and `1.1.0`), verifying health checks before switching live traffic.
+- `harness/ledger.py`: Provides immutable, append-only persistence for stage runs (`ledger/stage_runs.jsonl`) and live traffic deliveries (`deliveries/`).
 
-## 2. Discovery & Policy Inputs (Current Implementation vs. Target)
-On `new_product`, Phase 1 calls `view` to fetch persona IDs, queries stakeholders via `ask_person`, and reads available policy pages via `policy_list`. **Honest gap:** the current MVP worker logs persona replies to stdout and does not yet compile a separate versioned mold file or create per-product GitHub repositories/issues under a bot identity; it proceeds directly to `mark_build_complete(version="1.0.0")` (omitting `webhook_url` over relay).
+## 2. Discovery & The Mold (`harness/discovery.py`)
+Stakeholder Q&A sessions are stored as raw JSON under `conversations/`. The discovery engine extracts operational boundaries (return windows, approval thresholds, fee deductions, cutoffs) and produces a versioned **Mold**. If a stakeholder does not disclose a policy field, the compiler applies and marks an explicit conservative default.
 
-## 3. Checks & Gate
-Contract-level verification is run via Sim Hours' built-in **Check health** and **Check contract** (8/8 rules passed on `factory@1.0.0`, 16 Dec 2026). **Honest gap:** there is no separate external examiner repository or automated holdout test gate wired in front of `mark_build_complete` in this MVP.
+## 3. Release Gates & Verification (`harness/gate.py`)
+`mark_build_complete` is never called blind. The release gate evaluates the compiled Mold against independent invariants (e.g. threshold limits and return windows) and executes a planted mutation check (verifying that unauthorized rule alterations are blocked). If any check fails, the gate halts deployment.
 
-## 4. Deployment, Traffic Channel & Change-Over
-The live decision engine runs in-process inside `relay_worker.py` (no separate container runtime). Incoming `ticket.created` deliveries call `helpdesk_get_ticket` (reading top-level `text`), inspect order/subscription state, route requests (safety escalation, address update, skip, pause, cancel, swap, credit/refund, approval deferral), reply via `helpdesk_reply`, and update ticket status. Scheduled `schedule.packing_report` jobs invoke `kitchen_file_packing_report`.
-
-When a `change` order arrives, `relay_worker.py` flips `change_active = True`, transitions `handle_describe` / `handle_order_status` / `handle_deliver` to report `served_by_version: "1.1.0"`, and calls `report_change_live(order_id, version="1.1.0")` without dropping the polling loop.
+## 4. Zero-Downtime Blue-Green Change-Over (`harness/deployer.py`)
+When a mid-shift change order (`submit_order` with `kind: "change"`) arrives:
+1. The harness compiles Mold v1.1.0 and runs the release gate.
+2. `BlueGreenDeployer` instantiates `AppInstance("1.1.0")` beside the live `1.0.0` instance.
+3. Once `1.1.0` passes health checks, traffic routing switches to `1.1.0`.
+4. In-flight requests drain safely, and `report_change_live` is called.
+5. Every delivery records its serving version in `deliveries/<product>_deliveries.jsonl`.

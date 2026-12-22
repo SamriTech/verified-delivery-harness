@@ -1,0 +1,12 @@
+[
+  {
+    "persona": "rosa",
+    "question": "What are our return approval limits?",
+    "reply": "Refunds over $250 wait for approval."
+  },
+  {
+    "persona": "tomas",
+    "question": "What is the label fee?",
+    "reply": "Deduct $8 label fee unless company error."
+  }
+]

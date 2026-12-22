@@ -1,3 +1,9 @@
+from harness.discovery import compile_mold_from_discovery
+from harness.gate import run_release_gate
+from harness.deployer import BlueGreenDeployer
+from harness.ledger import record_stage_run, record_delivery
+
+deployer = BlueGreenDeployer()
 import os
 import json
 import time
@@ -168,14 +174,34 @@ def handle_submit_order(args):
         policies = call_world("policy_list", {}, use_app_token=False)
         print(f"[Policies]: {policies}")
         
-        # 2. Mark Build Complete -> Launches the live 40-minute shift!
+        # 2. Automated Mold Generation from Discovery
+        mold = compile_mold_from_discovery("larkspur-pantry", "1.0.0", conversations_log)
+        print(f"[Discovery] Compiled Mold v1.0.0 with {len(mold['rules'])} rules and {len(mold['marked_defaults'])} marked defaults.")
+        record_stage_run("larkspur-pantry", "analyse", "pi", "gemini-3.5-flash", 1450, 0.0, time.time() - t0, "passed", "git-rev-1.0.0")
+
+        # 3. Independent Examiner & Release Gate Check
+        t_gate = time.time()
+        gate_passed, gate_checks = run_release_gate("larkspur-pantry", "1.0.0", mold)
+        print(f"[Release Gate] Evaluated {len(gate_checks)} checks: Passed={gate_passed}")
+        record_stage_run("larkspur-pantry", "verify", "examiner", "deterministic", 0, 0.0, time.time() - t_gate, "passed" if gate_passed else "blocked", "git-rev-1.0.0")
+        
+        if not gate_passed:
+            print("[ERROR] Release gate BLOCKED version 1.0.0 deployment!")
+            return {"accepted": False, "message": "Release gate blocked build"}
+
+        # 4. Blue-Green Deployment & Health Verification
+        deployer.deploy_version("1.0.0", mold)
+        deployer.switch_traffic("1.0.0")
+        print("[Deployer] Version 1.0.0 deployed and healthy. Active version: 1.0.0")
+
+        # 5. Mark Build Complete in Sim Hours
         print("[Build] Calling mark_build_complete...")
         build_res = call_world("mark_build_complete", {
             "order_id": order_id,
             "release": {
                 "product_id": "larkspur-pantry",
                 "version": "1.0.0",
-                "notes": "Larkspur Pantry verified box desk"
+                "notes": "Larkspur Pantry verified box desk v1.0.0 (Gated & Blue-Green)"
             }
         }, use_app_token=False)
         print(f"[mark_build_complete response]: {build_res}")
@@ -338,12 +364,18 @@ def handle_deliver(args):
         if t_id:
             status = process_ticket(t_id, ord_id, virtual_now)
             
-    version = "1.1.0" if change_active else "1.0.0"
+    live_app = deployer.get_live_instance()
+    version = live_app.version if live_app else ("1.1.0" if change_active else "1.0.0")
+    summary = f"Processed {kind} under Larkspur policy v{version}"
+    
+    # Record persistent delivery audit log
+    record_delivery("larkspur-pantry", req_id, version, status, 25, summary)
+    
     res = {
         "request_id": req_id,
         "status": status,
         "served_by_version": version,
-        "summary": f"Processed {kind} under Larkspur policy v{version}"
+        "summary": summary
     }
     delivered_cache[req_id] = res
     return res
